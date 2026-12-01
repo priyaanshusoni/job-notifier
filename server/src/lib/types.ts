@@ -1,6 +1,19 @@
 export type { PreferenceInput } from "./validation";
 
-/** A job normalized from any source into a single shape. */
+export type WorkModeValue = "any" | "remote" | "hybrid" | "onsite";
+
+/** Compact AI-extracted job profile shared across all users. */
+export interface JobSummary {
+  normalizedRole: string;
+  requiredSkills: string[];
+  seniority: string;
+  minExpYears: number | null;
+  workMode: "remote" | "hybrid" | "onsite" | "unknown";
+  country: string;
+  highlights: string[];
+}
+
+/** Transient job representation used in-memory during fetch, filter, and enrichment. */
 export interface NormalizedJob {
   externalId: string;
   title: string;
@@ -21,20 +34,11 @@ export interface NormalizedJob {
 export interface SearchProfile {
   roles: string[];
   locations: string[];
-  recency: "today" | "3days" | "week" | "month";
-}
-
-export interface ScoreBreakdown {
-  roleFit: number; // 0-40
-  skills: number; // 0-30
-  location: number; // 0-15
-  salary: number; // 0-10
-  experience: number; // 0-5
+  workMode: WorkModeValue;
 }
 
 export interface ScoredJob {
   externalId: string;
   score: number;
   reason: string;
-  breakdown: ScoreBreakdown;
 }

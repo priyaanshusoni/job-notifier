@@ -1,4 +1,5 @@
 import pino from "pino";
+import { CONFIG_PROVIDER } from "../config/index";
 
 const isProd = process.env.NODE_ENV === "production";
 

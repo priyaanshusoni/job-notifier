@@ -15,3 +15,7 @@ agent.md
 *.env.production
 *.env
 server/src/generated/prisma
+
+
+.cursor
+.docs/

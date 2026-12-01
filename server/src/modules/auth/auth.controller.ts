@@ -2,19 +2,11 @@ import { Request, Response, NextFunction } from "express";
 import {
   signup,
   login,
-  refreshAccessToken,
-  revokeRefreshToken,
   completeOnboarding,
   getMe,
 } from "./auth.service";
 import { credentialsSchema } from "../../lib/validation";
-import {
-  setAccessCookie,
-  setRefreshCookie,
-  clearAuthCookies,
-  REFRESH_COOKIE,
-} from "../../lib/authCookie";
-import { ApiError } from "../../lib/errors";
+import { setAccessCookie, clearAuthCookie } from "../../lib/authCookie";
 
 /** Creates the account only — no session. The user signs in afterwards. */
 export async function signupController(
@@ -35,7 +27,7 @@ export async function signupController(
   }
 }
 
-/** Issues a 1-day access token + 7-day refresh token (httpOnly cookies). */
+/** Issues a 7-day httpOnly access token cookie. */
 export async function loginController(
   req: Request,
   res: Response,
@@ -45,46 +37,20 @@ export async function loginController(
     const { email, password } = credentialsSchema.parse(req.body);
     const result = await login(email, password);
     setAccessCookie(res, result.accessToken);
-    setRefreshCookie(res, result.refreshToken);
     res.status(200).json({ success: true, user: result.user });
   } catch (err) {
     next(err);
   }
 }
 
-/**
- * Exchanges the refresh token cookie for a fresh 1-day access token.
- * When the refresh token itself has expired (7 days), this returns 401
- * and the user must log in again.
- */
-export async function refreshController(
-  req: Request,
-  res: Response,
-  next: NextFunction,
-) {
-  try {
-    const refreshToken = (req as any).cookies?.[REFRESH_COOKIE];
-    if (!refreshToken) {
-      throw ApiError.unauthorized("No session. Please sign in.");
-    }
-    const result = await refreshAccessToken(refreshToken);
-    setAccessCookie(res, result.accessToken);
-    res.status(200).json({ success: true, user: result.user });
-  } catch (err) {
-    next(err);
-  }
-}
-
-/** Revokes the refresh token server-side and clears both cookies. */
+/** Clears the httpOnly session cookie. */
 export async function logoutController(
-  req: Request,
+  _req: Request,
   res: Response,
   next: NextFunction,
 ) {
   try {
-    const refreshToken = (req as any).cookies?.[REFRESH_COOKIE];
-    if (refreshToken) await revokeRefreshToken(refreshToken);
-    clearAuthCookies(res);
+    clearAuthCookie(res);
     res.status(200).json({ success: true, message: "Logged out" });
   } catch (err) {
     next(err);
