@@ -5,21 +5,33 @@ import { logger } from "../../lib/logger";
 import { NormalizedJob, SearchProfile } from "../../lib/types";
 import { JobSource } from "./source";
 
-const RECENCY_MAP: Record<SearchProfile["recency"], string> = {
-  today: "today",
-  "3days": "3days",
-  week: "week",
-  month: "month",
-};
+const COUNTRY_HINTS: [RegExp, string][] = [
+  [/\b(india|bangalore|bengaluru|jaipur|hyderabad|mumbai|pune|delhi|ncr|gurgaon|gurugram|noida|chennai|kolkata)\b/i, "in"],
+  [/\b(us|usa|united states|new york|nyc|san francisco|sf|austin|seattle|boston|chicago)\b/i, "us"],
+  [/\b(uk|united kingdom|london|manchester|edinburgh)\b/i, "gb"],
+  [/\b(canada|toronto|vancouver|montreal)\b/i, "ca"],
+  [/\b(germany|berlin|munich|hamburg|frankfurt)\b/i, "de"],
+  [/\b(singapore)\b/i, "sg"],
+  [/\b(australia|sydney|melbourne)\b/i, "au"],
+];
 
-function buildQuery(profile: SearchProfile): string {
-  // JSearch works best with "role in location" free-form queries.
+export function inferCountry(locations: string[]): string | undefined {
+  const joined = locations.join(" ");
+  for (const [pattern, code] of COUNTRY_HINTS) {
+    if (pattern.test(joined)) return code;
+  }
+  return undefined;
+}
+
+export function buildJSearchQuery(profile: SearchProfile): string {
   const roles = profile.roles.slice(0, 3).join(" OR ");
   const nonRemote = profile.locations.filter(
     (l) => l.toLowerCase() !== "remote",
   );
-  const location = nonRemote.length > 0 ? nonRemote[0] : "India";
-  return `${roles} jobs in ${location}`;
+  if (nonRemote.length === 0) {
+    return `${roles} remote jobs`;
+  }
+  return `${roles} jobs in ${nonRemote[0]}`;
 }
 
 function normalizeSalaryPeriod(period: string | null | undefined): string | null {
@@ -32,17 +44,21 @@ export const jsearchSource: JobSource = {
   name: "jsearch",
 
   async search(profile: SearchProfile): Promise<NormalizedJob[]> {
-    const query = buildQuery(profile);
+    const query = buildJSearchQuery(profile);
+    const country = inferCountry(profile.locations);
+
+    const params: Record<string, string> = {
+      query,
+      date_posted: "today",
+      num_pages: "3",
+    };
+    if (country) params.country = country;
+    if (profile.workMode === "remote") params.remote_jobs_only = "true";
 
     let response;
     try {
       response = await axios.get("https://jsearch.p.rapidapi.com/search", {
-        params: {
-          query,
-          date_posted: RECENCY_MAP[profile.recency],
-          country: "in",
-          num_pages: "3",
-        },
+        params,
         headers: {
           "X-RapidAPI-Key": CONFIG_PROVIDER.JSEARCH_API_KEY,
           "X-RapidAPI-Host": "jsearch.p.rapidapi.com",
@@ -61,7 +77,7 @@ export const jsearchSource: JobSource = {
     }
 
     const jobs = response.data?.data;
-    logger.info({ query, count: jobs?.length ?? 0 }, "JSearch results");
+    logger.info({ query, country, count: jobs?.length ?? 0 }, "JSearch results");
     if (!Array.isArray(jobs)) return [];
 
     return jobs

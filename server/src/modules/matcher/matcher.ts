@@ -1,28 +1,30 @@
-import { GoogleGenAI, Type } from "@google/genai";
-import { CONFIG_PROVIDER } from "../../config";
+import { ThinkingLevel, Type, type Schema } from "@google/genai";
 import { logger } from "../../lib/logger";
-import { NormalizedJob, ScoreBreakdown, ScoredJob } from "../../lib/types";
+import { ScoredJob } from "../../lib/types";
 import { Preference } from "../../generated/prisma/client";
-import { annualSalaryInr } from "./prefilter";
+import { generateStructured } from "../ai/gemini.client";
+import { EnrichedJob } from "../ai/jobEnricher";
+import { annualSalary } from "./prefilter";
 
-const ai = new GoogleGenAI({ apiKey: CONFIG_PROVIDER.GEMINI_API_KEY });
-
-const MODEL = "gemini-2.5-flash-lite";
 const BATCH_SIZE = 8;
+const CONCURRENT_BATCHES = 2;
 
-export interface FeedbackExample {
-  title: string;
-  company: string;
-  action: string; // saved | applied | dismissed | not_relevant
-}
+const SCORING_SYSTEM_INSTRUCTION = `You are a neutral, accurate job relevance scorer matching job openings to a specific candidate profile.
+Evaluate each job strictly against the candidate's target roles, skills, preferred locations, work mode, compensation expectation, experience level, and notes.
+Weighted rubric (0-100 total):
+- Role & domain alignment: 40%
+- Skills & tools overlap: 30%
+- Location & work-mode fit: 15%
+- Compensation fit: 10% (neutral 5/10 when salary is not stated)
+- Seniority / experience fit: 5%
 
-export interface ScoringContext {
-  preference: Preference;
-  resumeSkills?: string[];
-  feedbackExamples?: FeedbackExample[];
-}
+Hard rules:
+- A completely unrelated profession or domain must score under 25.
+- A job incompatible with the user's location or remote/onsite constraints must be penalized on location fit.
+- Copy each job's id verbatim into jobId and return one entry per job.
+- Write a concrete 1-2 sentence "reason" citing specific matching or missing skills/requirements. Never invent details.`;
 
-const RESPONSE_SCHEMA = {
+const RESPONSE_SCHEMA: Schema = {
   type: Type.OBJECT,
   properties: {
     scores: {
@@ -34,170 +36,148 @@ const RESPONSE_SCHEMA = {
             type: Type.STRING,
             description: "The exact id of the job being scored, copied verbatim",
           },
-          roleFit: { type: Type.INTEGER, description: "0-40: title/role alignment" },
-          skills: { type: Type.INTEGER, description: "0-30: skills overlap" },
-          location: { type: Type.INTEGER, description: "0-15: location/work-mode fit" },
-          salary: { type: Type.INTEGER, description: "0-10: compensation fit (5 if unknown)" },
-          experience: { type: Type.INTEGER, description: "0-5: seniority fit" },
+          score: {
+            type: Type.INTEGER,
+            description: "Overall relevance score 0-100",
+          },
           reason: {
             type: Type.STRING,
-            description: "One or two sentences, written for the job seeker",
+            description:
+              "One or two concrete sentences explaining the score for the candidate",
           },
         },
-        required: ["jobId", "roleFit", "skills", "location", "salary", "experience", "reason"],
+        required: ["jobId", "score", "reason"],
       },
     },
   },
   required: ["scores"],
 };
 
-function clamp(value: number, max: number): number {
-  return Math.max(0, Math.min(max, Math.round(value ?? 0)));
+function clampScore(value: number): number {
+  return Math.max(0, Math.min(100, Math.round(value ?? 0)));
 }
 
-function buildPrompt(jobs: NormalizedJob[], ctx: ScoringContext): string {
-  const p = ctx.preference;
-
-  const jobDetails = jobs
+function buildScoringPrompt(jobs: EnrichedJob[], p: Preference): string {
+  const jobCards = jobs
     .map((job) => {
-      const annual = annualSalaryInr(job);
-      return `
-<job id="${job.externalId}">
-Title: ${job.title}
+      const s = job.aiSummary;
+      const annual = annualSalary(job);
+      return `<job id="${job.externalId}">
+Role: ${s.normalizedRole} (raw title: ${job.title})
 Company: ${job.company}
-Location: ${job.location}${job.isRemote ? " (Remote)" : ""}
-Salary: ${annual ? `~₹${annual}/year` : (job.salaryRaw ?? "Not specified")}
-Description: ${job.description.slice(0, 4000)}
+Location: ${job.location || s.country} | Work Mode: ${s.workMode}${job.isRemote ? " (Remote)" : ""}
+Seniority: ${s.seniority}${s.minExpYears !== null ? ` (${s.minExpYears}+ yrs)` : ""}
+Salary: ${annual ? `~${annual}/yr` : (job.salaryRaw ?? "Not specified")}
+Required Skills: ${s.requiredSkills.join(", ") || "Not specified"}
+Highlights: ${s.highlights.join(" • ") || "N/A"}
 </job>`;
     })
     .join("\n");
 
-  const resumeBlock = ctx.resumeSkills?.length
-    ? `\nSkills extracted from the user's resume (weigh these as demonstrated experience): ${ctx.resumeSkills.join(", ")}`
-    : "";
-
-  const feedbackBlock = ctx.feedbackExamples?.length
-    ? `\nRecent feedback from this user (align scoring with these signals):\n${ctx.feedbackExamples
-        .map((f) => `- ${f.action.toUpperCase()}: "${f.title}" at ${f.company}`)
-        .join("\n")}`
-    : "";
-
-  return `You are a job relevance scorer for a software developer in India.
-
-User preferences:
+  return `Candidate profile:
 - Target roles: ${p.roles.join(", ")}
 - Skills: ${p.skills.join(", ")}
-${p.mustHaveSkills.length ? `- Must-have skills: ${p.mustHaveSkills.join(", ")}` : ""}
 - Preferred locations: ${p.location.join(", ")} (work mode: ${p.workMode})
-- Minimum salary: ₹${p.minSalary}/year
+- Minimum annual salary expectation: ${p.minSalary > 0 ? p.minSalary : "Not specified"}
 - Experience level: ${p.experience}
-${p.metaInfo ? `- Additional preferences: ${p.metaInfo}` : ""}${resumeBlock}${feedbackBlock}
+${p.metaInfo ? `- Additional notes: ${p.metaInfo}` : ""}
 
-Score EACH job below using this rubric (score components independently):
-- roleFit (0-40): how closely the job title and responsibilities match the target roles
-- skills (0-30): overlap between required skills and the user's skills
-- location (0-15): location and work-mode fit
-- salary (0-10): compensation vs minimum; give 5 when salary is not stated
-- experience (0-5): seniority match
-
-Hard rules:
-- A job outside India that is not remote-friendly must score 0 on location.
-- A clearly different profession (e.g. sales, mechanical engineering) must score under 10 on roleFit.
-- Copy each job's id verbatim into jobId. Return exactly one entry per job.
-- Write "reason" for the job seeker: concrete and specific, not generic praise.
-
-Jobs:
-${jobDetails}`;
+Score these ${jobs.length} jobs:
+${jobCards}`;
 }
 
 async function scoreBatch(
-  jobs: NormalizedJob[],
-  ctx: ScoringContext,
-): Promise<ScoredJob[]> {
-  const result = await ai.models.generateContent({
-    model: MODEL,
-    contents: buildPrompt(jobs, ctx),
-    config: {
-      responseMimeType: "application/json",
-      responseSchema: RESPONSE_SCHEMA,
-    },
+  jobs: EnrichedJob[],
+  preference: Preference,
+): Promise<{ scored: ScoredJob[]; omitted: EnrichedJob[] }> {
+  const { data } = await generateStructured<{ scores?: any[] }>({
+    systemInstruction: SCORING_SYSTEM_INSTRUCTION,
+    contents: buildScoringPrompt(jobs, preference),
+    responseSchema: RESPONSE_SCHEMA,
+    thinkingLevel: ThinkingLevel.LOW,
   });
 
-  const parsed = JSON.parse(result?.text ?? "{}");
-  const entries: any[] = Array.isArray(parsed?.scores) ? parsed.scores : [];
-
+  const entries = Array.isArray(data?.scores) ? data.scores : [];
   const validIds = new Set(jobs.map((j) => j.externalId));
   const scored: ScoredJob[] = [];
   const seen = new Set<string>();
 
   for (const entry of entries) {
     if (!validIds.has(entry?.jobId) || seen.has(entry.jobId)) {
-      logger.warn({ jobId: entry?.jobId }, "Gemini returned unknown/duplicate jobId");
+      logger.warn(
+        { jobId: entry?.jobId },
+        "Gemini returned unknown/duplicate jobId",
+      );
       continue;
     }
     seen.add(entry.jobId);
 
-    const breakdown: ScoreBreakdown = {
-      roleFit: clamp(entry.roleFit, 40),
-      skills: clamp(entry.skills, 30),
-      location: clamp(entry.location, 15),
-      salary: clamp(entry.salary, 10),
-      experience: clamp(entry.experience, 5),
-    };
     scored.push({
       externalId: entry.jobId,
-      score:
-        breakdown.roleFit +
-        breakdown.skills +
-        breakdown.location +
-        breakdown.salary +
-        breakdown.experience,
+      score: clampScore(entry.score),
       reason: String(entry.reason ?? "").slice(0, 500),
-      breakdown,
     });
   }
 
-  const missing = jobs.filter((j) => !seen.has(j.externalId));
-  if (missing.length > 0) {
-    logger.warn(
-      { missing: missing.map((j) => j.externalId) },
-      "Gemini omitted jobs from scoring response",
-    );
-  }
-
-  return scored;
+  const omitted = jobs.filter((j) => !seen.has(j.externalId));
+  return { scored, omitted };
 }
 
 /**
- * Score jobs with Gemini in small batches, anchored by job ID so a dropped or
- * reordered entry can never attach a score to the wrong job. A failed batch
- * throws only if every batch fails; partial results are returned otherwise.
+ * Stage 2 (Per user): Score compact AI-enriched job summaries with bounded batch
+ * concurrency, model fallback, and a targeted retry for any omitted jobs.
  */
 export async function scoreJobs(
-  jobs: NormalizedJob[],
-  ctx: ScoringContext,
+  jobs: EnrichedJob[],
+  preference: Preference,
 ): Promise<ScoredJob[]> {
   if (jobs.length === 0) return [];
 
-  const batches: NormalizedJob[][] = [];
+  const batches: EnrichedJob[][] = [];
   for (let i = 0; i < jobs.length; i += BATCH_SIZE) {
     batches.push(jobs.slice(i, i + BATCH_SIZE));
   }
 
   const results: ScoredJob[] = [];
+  const omittedAll: EnrichedJob[] = [];
   let failures = 0;
 
-  for (const batch of batches) {
-    try {
-      results.push(...(await scoreBatch(batch, ctx)));
-    } catch (err) {
-      failures++;
-      logger.error({ err, batchSize: batch.length }, "Gemini scoring batch failed");
+  for (let i = 0; i < batches.length; i += CONCURRENT_BATCHES) {
+    const window = batches.slice(i, i + CONCURRENT_BATCHES);
+    const settled = await Promise.allSettled(
+      window.map((batch) => scoreBatch(batch, preference)),
+    );
+
+    for (const outcome of settled) {
+      if (outcome.status === "fulfilled") {
+        results.push(...outcome.value.scored);
+        omittedAll.push(...outcome.value.omitted);
+      } else {
+        failures++;
+        logger.error(
+          { err: outcome.reason },
+          "Gemini scoring batch failed after retries/fallback",
+        );
+      }
     }
   }
 
   if (failures === batches.length) {
     throw new Error("AI scoring failed for all job batches");
+  }
+
+  // Retry once for any jobs omitted by the model so matches aren't silently lost.
+  if (omittedAll.length > 0) {
+    logger.warn(
+      { count: omittedAll.length },
+      "Retrying Gemini scoring for omitted jobs",
+    );
+    try {
+      const retry = await scoreBatch(omittedAll.slice(0, BATCH_SIZE), preference);
+      results.push(...retry.scored);
+    } catch (err) {
+      logger.warn({ err }, "Retry for omitted jobs failed");
+    }
   }
 
   return results;
