@@ -1,0 +1,99 @@
+@import "tailwindcss";
+
+/* 1. Root variables default to Dark Mode (Figma reference palette) */
+:root {
+  --bg-canvas: #09090b;
+  --bg-surface: #121215;
+  --bg-hover: #18181b;
+
+  --border-subtle: #27272a;
+  --border-active: #059669;
+
+  --primary: #10b981;
+  --primary-hover: #059669;
+  --primary-glow: #052e16;
+  --primary-text: #34d399;
+
+  --text-main: #fafafa;
+  --text-secondary: #d4d4d8;
+  --text-muted: #a1a1aa;
+  --text-dim: #71717a;
+
+  --danger: #ef4444;
+  --danger-bg: #450a0a;
+  --danger-text: #fca5a5;
+}
+
+/* 2. Light Mode overrides (applied via data-theme="light" on <html>) */
+[data-theme="light"] {
+  --bg-canvas: #f4f4f5;
+  --bg-surface: #ffffff;
+  --bg-hover: #f4f4f5;
+
+  --border-subtle: #e4e4e7;
+  --border-active: #10b981;
+
+  --primary: #10b981;
+  --primary-hover: #059669;
+  --primary-glow: #d1fae5;
+  --primary-text: #047857;
+
+  --text-main: #18181b;
+  --text-secondary: #3f3f46;
+  --text-muted: #71717a;
+  --text-dim: #a1a1aa;
+
+  --danger: #dc2626;
+  --danger-bg: #fee2e2;
+  --danger-text: #b91c1c;
+}
+
+/* 3. Map Tailwind v4 theme variables directly to CSS custom properties */
+@theme {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+
+  --color-app-bg: var(--bg-canvas);
+  --color-app-surface: var(--bg-surface);
+  --color-app-hover: var(--bg-hover);
+
+  --color-app-border: var(--border-subtle);
+  --color-app-border-active: var(--border-active);
+
+  --color-app-primary: var(--primary);
+  --color-app-primary-hover: var(--primary-hover);
+  --color-app-glow: var(--primary-glow);
+  --color-app-primary-text: var(--primary-text);
+
+  --color-app-text: var(--text-main);
+  --color-app-secondary: var(--text-secondary);
+  --color-app-muted: var(--text-muted);
+  --color-app-dim: var(--text-dim);
+
+  --color-app-danger: var(--danger);
+  --color-app-danger-bg: var(--danger-bg);
+  --color-app-danger-text: var(--danger-text);
+}
+
+/* 4. Global application baseline */
+body {
+  background-color: var(--color-app-bg);
+  color: var(--color-app-text);
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+  transition:
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+/* Custom subtle scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--color-app-bg);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-app-border);
+  border-radius: 4px;
+}

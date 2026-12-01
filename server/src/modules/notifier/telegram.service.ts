@@ -1,6 +1,11 @@
+import https from "https";
 import axios from "axios";
+import { CONFIG_PROVIDER } from "../../config";
 import { ApiError } from "../../lib/errors";
 import { logger } from "../../lib/logger";
+
+const ipv4Agent = new https.Agent({ family: 4, keepAlive: true });
+const RETRYABLE_NET_CODES = new Set(["ETIMEDOUT", "ECONNRESET", "EAI_AGAIN", "ECONNABORTED"]);
 
 interface TelegramConfig {
   botToken: string;
@@ -28,27 +33,45 @@ function escapeHtml(text: string): string {
 }
 
 async function send(config: TelegramConfig, html: string) {
-  try {
-    await axios.post(
-      `https://api.telegram.org/bot${config.botToken}/sendMessage`,
-      {
-        chat_id: config.chatId,
-        text: html.slice(0, TELEGRAM_MESSAGE_LIMIT),
-        parse_mode: "HTML",
-        disable_web_page_preview: true,
-      },
-      { timeout: 15_000 },
-    );
-  } catch (error: any) {
-    logger.error(
-      { error: error?.response?.data ?? error?.message },
-      "Telegram send failed",
-    );
-    throw ApiError.upstream(
-      "Telegram message could not be delivered",
-      "TELEGRAM_ERROR",
-    );
+  const url = `${CONFIG_PROVIDER.TELEGRAM_API_BASE}/bot${config.botToken}/sendMessage`;
+  const payload = {
+    chat_id: config.chatId,
+    text: html.slice(0, TELEGRAM_MESSAGE_LIMIT),
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+  };
+
+  let lastError: any;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await axios.post(url, payload, {
+        timeout: 20_000,
+        httpsAgent: ipv4Agent,
+      });
+      return;
+    } catch (error: any) {
+      lastError = error;
+      const code = error?.code ?? error?.cause?.code;
+      const retryable = !error?.response && (RETRYABLE_NET_CODES.has(code) || /ETIMEDOUT/i.test(error?.message ?? ""));
+      if (retryable && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+        continue;
+      }
+      break;
+    }
   }
+
+  logger.error(
+    {
+      error: lastError?.response?.data ?? lastError?.message,
+      code: lastError?.code,
+    },
+    "Telegram send failed",
+  );
+  throw ApiError.upstream(
+    "Telegram message could not be delivered",
+    "TELEGRAM_ERROR",
+  );
 }
 
 function formatJob(job: AlertJob): string {

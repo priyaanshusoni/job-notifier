@@ -40,6 +40,14 @@ export const CONFIG_PROVIDER = {
   JSEARCH_API_KEY: required("JSEARCH_API_KEY"),
   DATABASE_URL: required("DATABASE_URL"),
   GEMINI_API_KEY: required("GEMINI_API_KEY"),
+  GEMINI_MODEL: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+  GEMINI_FALLBACK_MODEL:
+    process.env.GEMINI_FALLBACK_MODEL || "gemini-3.8-flash",
+  GEMINI_EMBEDDING_MODEL:
+    process.env.GEMINI_EMBEDDING_MODEL || "gemini-embedding-001",
+  TELEGRAM_API_BASE: (
+    process.env.TELEGRAM_API_BASE || "https://api.telegram.org"
+  ).replace(/\/+$/, ""),
   JWT_SECRET,
   ENCRYPTION_KEY,
   PORT: process.env.PORT || 3000,
